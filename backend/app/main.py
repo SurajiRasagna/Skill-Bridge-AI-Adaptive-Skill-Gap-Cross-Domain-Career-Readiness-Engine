@@ -1,0 +1,293 @@
+"""FastAPI application entrypoint for SkillBridge AI."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Lock
+from typing import Dict, List
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.config import MAX_RESUME_UPLOAD_MB
+from app.data.diagnostics_bank import DIAGNOSTIC_BANK
+from app.data.taxonomy import DEMO_PERSONAS, ROLE_MATRIX, SKILL_TAXONOMY
+from app.models import (
+    DiagnosticEvaluateRequest,
+    DiagnosticEvaluateResponse,
+    DiagnosticQuestion,
+    DiagnosticQuestionRequest,
+    ExportPlanRequest,
+    ExportPlanResponse,
+    PersonaPreset,
+    PivotCompareRequest,
+    ProfileAnalysisResponse,
+    ProfileIngestRequest,
+    RecalculateRequest,
+    ResumeOptimizerResponse,
+    RoleDefinition,
+    RoleReadinessSummary,
+    UserProfileListResponse,
+    UserProfileRecord,
+    UserProfileSyncRequest,
+)
+from app.services.diagnostic_engine import evaluate_diagnostic_submission, select_diagnostic_question
+from app.services.export_service import generate_career_plan_export
+from app.services.nlp_engine import extract_skills_from_text
+from app.services.resume_optimizer import ResumeUploadError, screen_resume
+from app.services.roadmap_engine import build_full_analysis, compare_roles_for_skills
+
+load_dotenv()
+
+# Lightweight JSON mirror for multi-user profiles. The browser remains the source of truth;
+# this store lets profiles survive browser resets and can be read by other local clients.
+USER_STORE_PATH = Path(__file__).resolve().parents[1] / "data" / "user_profiles.json"
+_USER_STORE_LOCK = Lock()
+
+
+def _read_user_store() -> Dict[str, Dict[str, object]]:
+    with _USER_STORE_LOCK:
+        try:
+            if not USER_STORE_PATH.exists():
+                return {}
+            parsed = json.loads(USER_STORE_PATH.read_text(encoding="utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+
+def _write_user_store(records: Dict[str, Dict[str, object]]) -> None:
+    with _USER_STORE_LOCK:
+        USER_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = USER_STORE_PATH.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
+        tmp_path.replace(USER_STORE_PATH)
+
+
+app = FastAPI(
+    title="SkillBridge AI API",
+    description="Real-Time Skill-Gap & Adaptive Career Readiness Engine",
+    version="1.0.0",
+)
+
+frontend_origin = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
+allowed_origins = sorted(
+    {
+        frontend_origin,
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    }
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health_check() -> Dict[str, object]:
+    """Liveness and engine readiness probe."""
+    return {
+        "status": "ok",
+        "service": "skillbridge-ai-backend",
+        "skills_count": len(SKILL_TAXONOMY),
+        "roles_count": len(ROLE_MATRIX),
+        "personas_count": len(DEMO_PERSONAS),
+        "domain_tracks_count": len({role.domain_track for role in ROLE_MATRIX.values()}),
+        "domain_tracks": sorted({role.domain_track for role in ROLE_MATRIX.values()}),
+        "diagnostics_count": sum(len(items) for items in DIAGNOSTIC_BANK.values()),
+        "semantic_model_enabled": os.getenv("ENABLE_SENTENCE_TRANSFORMERS", "false").lower() == "true",
+        "llm_configured": bool(os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")),
+        "resume_upload_max_mb": MAX_RESUME_UPLOAD_MB,
+    }
+
+
+@app.get("/api/personas", response_model=List[PersonaPreset])
+def list_personas() -> List[PersonaPreset]:
+    """Return 1-click demo personas."""
+    return DEMO_PERSONAS
+
+
+@app.get("/api/roles", response_model=List[RoleDefinition])
+def list_roles() -> List[RoleDefinition]:
+    """Return all weighted target role matrices."""
+    return list(ROLE_MATRIX.values())
+
+
+@app.get("/api/taxonomy")
+def list_taxonomy() -> List[Dict[str, object]]:
+    """Return the canonical skill taxonomy metadata."""
+    return [
+        {
+            "skill_id": sid,
+            "name": meta["name"],
+            "category": meta["category"],
+            "base_hours_per_10_gap": meta["base_hours_per_10_gap"],
+        }
+        for sid, meta in SKILL_TAXONOMY.items()
+    ]
+
+
+@app.post("/api/profile/ingest", response_model=ProfileAnalysisResponse)
+def ingest_profile(request: ProfileIngestRequest) -> ProfileAnalysisResponse:
+    """Ingest a demo persona or custom resume/project text and compute full ROI analysis."""
+    text = (request.raw_text or "").strip()
+    profile_label = "Custom Candidate Profile"
+
+    if request.persona_id:
+        persona = next((p for p in DEMO_PERSONAS if p.id == request.persona_id), None)
+        if persona is None:
+            raise HTTPException(status_code=404, detail=f"Persona '{request.persona_id}' not found.")
+        if not text:
+            text = persona.raw_text
+        profile_label = f"{persona.name} ({persona.current_role})"
+
+    if len(text) < 20:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide at least 20 characters of resume or project text, or choose a demo persona.",
+        )
+
+    extracted_skills, engine_mode, notes = extract_skills_from_text(
+        text, use_semantic_model=request.use_semantic_model
+    )
+    return build_full_analysis(
+        skills=extracted_skills,
+        target_role=request.target_role,
+        profile_label=profile_label,
+        persona_id=request.persona_id,
+        engine_mode=engine_mode,
+        extraction_notes=notes,
+    )
+
+
+@app.post("/api/roadmap/recalculate", response_model=ProfileAnalysisResponse)
+def recalculate_roadmap(request: RecalculateRequest) -> ProfileAnalysisResponse:
+    """Instantly recalculate readiness and ROI roadmap when pivoting roles or preserving diagnostic gains."""
+    return build_full_analysis(
+        skills=request.skills,
+        target_role=request.target_role,
+        profile_label=request.profile_label,
+        persona_id=request.persona_id,
+    )
+
+
+@app.post("/api/diagnostics/question", response_model=DiagnosticQuestion)
+def get_diagnostic_question(request: DiagnosticQuestionRequest) -> DiagnosticQuestion:
+    """Generate a targeted adaptive diagnostic question for a selected skill."""
+    try:
+        return select_diagnostic_question(
+            skill_id=request.skill_id,
+            current_score=request.current_score,
+            exclude_question_ids=request.exclude_question_ids,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/diagnostics/evaluate", response_model=DiagnosticEvaluateResponse)
+def evaluate_diagnostic(request: DiagnosticEvaluateRequest) -> DiagnosticEvaluateResponse:
+    """Evaluate a diagnostic response, update mastery via Elo/Bayesian update, and return readiness deltas."""
+    try:
+        return evaluate_diagnostic_submission(request)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/pivot/compare", response_model=List[RoleReadinessSummary])
+def compare_pivots(request: PivotCompareRequest) -> List[RoleReadinessSummary]:
+    """Compare readiness across all target roles side-by-side."""
+    return compare_roles_for_skills(request.skills)
+
+
+@app.post("/api/export/plan", response_model=ExportPlanResponse)
+def export_plan(request: ExportPlanRequest) -> ExportPlanResponse:
+    """Generate downloadable Markdown and JSON action plans."""
+    return generate_career_plan_export(request)
+
+
+@app.post("/api/resume/screen", response_model=ResumeOptimizerResponse)
+@app.post("/api/resume/optimize-image", response_model=ResumeOptimizerResponse)
+async def screen_resume_upload(
+    file: UploadFile | None = File(default=None),
+    target_role: str = Form(default="ai_ml_engineer"),
+    current_domain: str | None = Form(default=None),
+    extracted_text_override: str | None = Form(default=None),
+    live_resume_text: str | None = Form(default=None),
+    target_job_description: str | None = Form(default=None),
+) -> ResumeOptimizerResponse:
+    """Screen a resume against a target role.
+
+    Accepts PDF, JPG/PNG/WEBP/BMP, WPS Office (.wps/.doc/.docx), or TXT files up
+    to 25 MB, plus optional live resume text and a custom job description. Works
+    with Gemini configured or fully offline via deterministic extraction/fallback.
+    """
+    role_key = (target_role or "ai_ml_engineer").strip()
+    if role_key not in ROLE_MATRIX:
+        raise HTTPException(status_code=422, detail=f"Unknown target role '{role_key}'.")
+
+    file_bytes: bytes | None = None
+    mime_type: str | None = None
+    filename: str | None = None
+    if file is not None:
+        file_bytes = await file.read()
+        if not file_bytes:
+            raise HTTPException(status_code=400, detail="The uploaded resume file is empty.")
+        mime_type = file.content_type or None
+        filename = file.filename
+
+    try:
+        return screen_resume(
+            file_bytes=file_bytes,
+            mime_type=mime_type,
+            filename=filename,
+            target_role=role_key,  # type: ignore[arg-type]
+            current_domain=current_domain,
+            extracted_text_override=extracted_text_override,
+            live_resume_text=live_resume_text,
+            target_job_description=target_job_description,
+        )
+    except ResumeUploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/users", response_model=UserProfileListResponse)
+def list_user_profiles() -> UserProfileListResponse:
+    """List mirrored multi-user profiles stored in the backend JSON mirror."""
+    records = _read_user_store()
+    users = [
+        UserProfileRecord(
+            email=email,
+            profile=record.get("profile", {}) if isinstance(record, dict) else {},
+            updated_at=str(record.get("updated_at", "")) if isinstance(record, dict) else "",
+        )
+        for email, record in sorted(records.items())
+    ]
+    return UserProfileListResponse(storage=str(USER_STORE_PATH), users=users)
+
+
+@app.post("/api/users/sync", response_model=UserProfileRecord)
+def sync_user_profile(request: UserProfileSyncRequest) -> UserProfileRecord:
+    """Best-effort mirror of one browser user profile; browser localStorage stays authoritative."""
+    email = request.email.strip().lower()
+    if "@" not in email:
+        raise HTTPException(status_code=400, detail="A valid email is required to sync a user profile.")
+
+    updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    records = _read_user_store()
+    records[email] = {"profile": request.profile, "updated_at": updated_at}
+    _write_user_store(records)
+    return UserProfileRecord(email=email, profile=request.profile, updated_at=updated_at)

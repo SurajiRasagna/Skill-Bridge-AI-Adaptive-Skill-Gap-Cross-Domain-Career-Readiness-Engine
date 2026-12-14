@@ -1,0 +1,67 @@
+# ---------------------------------------------------------------------------
+# Secrets & environment (never commit real keys)
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---------------------------------------------------------------------------
+# Python / FastAPI backend
+# ---------------------------------------------------------------------------
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+.eggs/
+
+# ---------------------------------------------------------------------------
+# Node / Vite frontend
+# ---------------------------------------------------------------------------
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---------------------------------------------------------------------------
+# Stale prototype snapshot (superseded by ./backend and ./frontend)
+# Remove this line if you intentionally want it versioned.
+# ---------------------------------------------------------------------------
+/skillbridge-ai/
+
+# ---------------------------------------------------------------------------
+# Local runtime artifacts & scratch files
+# ---------------------------------------------------------------------------
+uploads/
+temp/
+tmp/
+# Runtime JSON mirror of browser profiles (contains user emails; recreated on demand)
+backend/data/user_profiles.json
+*.tmp
+*.log
+*.bak
+
+# ---------------------------------------------------------------------------
+# OS / editor noise
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
