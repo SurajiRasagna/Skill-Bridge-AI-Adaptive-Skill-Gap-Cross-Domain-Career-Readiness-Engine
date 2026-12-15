@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
-from datetime import datetime, timezone
-from pathlib import Path
-from threading import Lock
 from typing import Dict, List
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
 
 from app.config import MAX_RESUME_UPLOAD_MB
 from app.data.diagnostics_bank import DIAGNOSTIC_BANK
 from app.data.taxonomy import DEMO_PERSONAS, ROLE_MATRIX, SKILL_TAXONOMY
+from app.database import DATABASE_URL, get_db, init_db
 from app.models import (
     DiagnosticEvaluateRequest,
     DiagnosticEvaluateResponse,
@@ -29,51 +27,58 @@ from app.models import (
     ProfileAnalysisResponse,
     ProfileIngestRequest,
     RecalculateRequest,
+    ResumeDocumentListResponse,
+    ResumeDocumentSummary,
     ResumeOptimizerResponse,
     RoleDefinition,
     RoleReadinessSummary,
+    UserProfileCreate,
+    UserProfileDetail,
     UserProfileListResponse,
     UserProfileRecord,
+    UserProfileSwitchResponse,
+    UserProfileUpdate,
     UserProfileSyncRequest,
+    UserWorkspaceUpdate,
 )
 from app.services.diagnostic_engine import evaluate_diagnostic_submission, select_diagnostic_question
 from app.services.export_service import generate_career_plan_export
 from app.services.nlp_engine import extract_skills_from_text
 from app.services.resume_optimizer import ResumeUploadError, screen_resume
 from app.services.roadmap_engine import build_full_analysis, compare_roles_for_skills
+from app.services.user_service import (
+    UserServiceError,
+    create_user,
+    delete_all_resumes,
+    delete_resume_document,
+    delete_user,
+    get_active_user_id,
+    get_user,
+    list_resume_documents,
+    list_users,
+    save_resume_document,
+    serialize_legacy_profile,
+    serialize_legacy_record,
+    serialize_resume_summary,
+    serialize_user,
+    set_active_user,
+    sync_profile,
+    update_user,
+)
 
-load_dotenv()
+from pathlib import Path
 
-# Lightweight JSON mirror for multi-user profiles. The browser remains the source of truth;
-# this store lets profiles survive browser resets and can be read by other local clients.
-USER_STORE_PATH = Path(__file__).resolve().parents[1] / "data" / "user_profiles.json"
-_USER_STORE_LOCK = Lock()
-
-
-def _read_user_store() -> Dict[str, Dict[str, object]]:
-    with _USER_STORE_LOCK:
-        try:
-            if not USER_STORE_PATH.exists():
-                return {}
-            parsed = json.loads(USER_STORE_PATH.read_text(encoding="utf-8"))
-            return parsed if isinstance(parsed, dict) else {}
-        except (OSError, json.JSONDecodeError):
-            return {}
-
-
-def _write_user_store(records: Dict[str, Dict[str, object]]) -> None:
-    with _USER_STORE_LOCK:
-        USER_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = USER_STORE_PATH.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
-        tmp_path.replace(USER_STORE_PATH)
-
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
 
 app = FastAPI(
     title="SkillBridge AI API",
     description="Real-Time Skill-Gap & Adaptive Career Readiness Engine",
     version="1.0.0",
 )
+
+# Create the SQLite schema and import any legacy JSON mirror on startup.
+init_db()
 
 frontend_origin = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
 allowed_origins = sorted(
@@ -275,6 +280,8 @@ async def screen_resume_upload(
     extracted_text_override: str | None = Form(default=None),
     live_resume_text: str | None = Form(default=None),
     target_job_description: str | None = Form(default=None),
+    user_id: str | None = Form(default=None),
+    db: Session = Depends(get_db),
 ) -> ResumeOptimizerResponse:
     """Screen a resume against a target role.
 
@@ -297,7 +304,7 @@ async def screen_resume_upload(
         filename = file.filename
 
     try:
-        return screen_resume(
+        result = screen_resume(
             file_bytes=file_bytes,
             mime_type=mime_type,
             filename=filename,
@@ -312,31 +319,180 @@ async def screen_resume_upload(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # Associate the screening artifact with the selected profile when supplied.
+    if user_id:
+        try:
+            resume = save_resume_document(
+                db,
+                user_id,
+                filename=filename,
+                mime_type=mime_type,
+                size_bytes=len(file_bytes or b"") or len((result.extracted_text or "").encode("utf-8")),
+                extracted_text=result.extracted_text or "",
+                screening=result.model_dump(mode="json"),
+                target_role=role_key,
+            )
+            result.resume_id = resume.id
+        except UserServiceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    return result
+
+
+def _to_legacy_record(user) -> UserProfileRecord:
+    data = serialize_user(user)
+    return UserProfileRecord(
+        id=data["id"],
+        email=data["email"],
+        name=data["full_name"],
+        full_name=data["full_name"],
+        phone=data["phone"],
+        education=data["education"],
+        college=data["college"],
+        current_role=data["current_role"],
+        target_role=data["target_role"],
+        years_experience=data["years_experience"],
+        current_skills=data["current_skills"],
+        career_domain=data["career_domain"],
+        transition_details=data["transition_details"],
+        initials=data["initials"],
+        is_demo=data["is_demo"],
+        workspace=data["workspace"],
+        profile=serialize_legacy_profile(user),
+        updated_at=data["updated_at"],
+        created_at=data["created_at"],
+    )
+
 
 @app.get("/api/users", response_model=UserProfileListResponse)
-def list_user_profiles() -> UserProfileListResponse:
-    """List mirrored multi-user profiles stored in the backend JSON mirror."""
-    records = _read_user_store()
-    users = [
-        UserProfileRecord(
-            email=email,
-            profile=record.get("profile", {}) if isinstance(record, dict) else {},
-            updated_at=str(record.get("updated_at", "")) if isinstance(record, dict) else "",
-        )
-        for email, record in sorted(records.items())
-    ]
-    return UserProfileListResponse(storage=str(USER_STORE_PATH), users=users)
+def list_user_profiles(db: Session = Depends(get_db)) -> UserProfileListResponse:
+    """List every stored profile with its isolated workspace."""
+    users = list_users(db)
+    return UserProfileListResponse(
+        storage=DATABASE_URL,
+        users=[_to_legacy_record(user) for user in users],
+        active_user_id=get_active_user_id(db),
+        count=len(users),
+    )
+
+
+@app.post("/api/users", response_model=UserProfileDetail, status_code=201)
+def create_user_profile(
+    request: UserProfileCreate, db: Session = Depends(get_db)
+) -> UserProfileDetail:
+    """Create a custom career profile with validated personal information."""
+    try:
+        user = create_user(db, request.model_dump())
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return serialize_user(user)
 
 
 @app.post("/api/users/sync", response_model=UserProfileRecord)
-def sync_user_profile(request: UserProfileSyncRequest) -> UserProfileRecord:
-    """Best-effort mirror of one browser user profile; browser localStorage stays authoritative."""
-    email = request.email.strip().lower()
-    if "@" not in email:
-        raise HTTPException(status_code=400, detail="A valid email is required to sync a user profile.")
+def sync_user_profile(
+    request: UserProfileSyncRequest, db: Session = Depends(get_db)
+) -> UserProfileRecord:
+    """Upsert one browser profile into the database (legacy-compatible endpoint)."""
+    try:
+        user = sync_profile(db, request.email, request.profile)
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return _to_legacy_record(user)
 
-    updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    records = _read_user_store()
-    records[email] = {"profile": request.profile, "updated_at": updated_at}
-    _write_user_store(records)
-    return UserProfileRecord(email=email, profile=request.profile, updated_at=updated_at)
+
+@app.post("/api/users/{user_id}/switch", response_model=UserProfileSwitchResponse)
+def switch_user_profile(
+    user_id: str, db: Session = Depends(get_db)
+) -> UserProfileSwitchResponse:
+    """Mark a profile as globally active and return its full state."""
+    try:
+        user = set_active_user(db, user_id)
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return UserProfileSwitchResponse(active_user_id=user.id, user=serialize_user(user))
+
+
+@app.get("/api/users/{user_id}/resumes", response_model=ResumeDocumentListResponse)
+def list_user_resumes(
+    user_id: str, db: Session = Depends(get_db)
+) -> ResumeDocumentListResponse:
+    """List the resume artifacts owned by one profile."""
+    try:
+        user = get_user(db, user_id)
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    documents = list_resume_documents(db, user.id)
+    return ResumeDocumentListResponse(
+        user_id=user.id,
+        resumes=[ResumeDocumentSummary(**serialize_resume_summary(doc)) for doc in documents],
+    )
+
+
+@app.delete("/api/users/{user_id}/resumes/{resume_id}")
+def delete_user_resume(
+    user_id: str, resume_id: str, db: Session = Depends(get_db)
+) -> Dict[str, object]:
+    """Delete one specific resume belonging to a profile."""
+    try:
+        delete_resume_document(db, user_id, resume_id)
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {"deleted": True, "user_id": user_id, "resume_id": resume_id}
+
+
+@app.delete("/api/users/{user_id}/resume")
+def delete_active_user_resume(
+    user_id: str, db: Session = Depends(get_db)
+) -> Dict[str, object]:
+    """Remove all resumes for a profile and clear its saved screening state."""
+    try:
+        count = delete_all_resumes(db, user_id)
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {"deleted": count, "user_id": user_id}
+
+
+@app.put("/api/users/{user_id}/workspace", response_model=UserProfileDetail)
+def update_user_workspace(
+    user_id: str, request: UserWorkspaceUpdate, db: Session = Depends(get_db)
+) -> UserProfileDetail:
+    """Merge a workspace snapshot (skills, diagnostics, readiness, resume)."""
+    try:
+        user = update_user(db, user_id, {"workspace": request.workspace})
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return serialize_user(user)
+
+
+@app.put("/api/users/{user_id}", response_model=UserProfileDetail)
+def update_user_profile(
+    user_id: str, request: UserProfileUpdate, db: Session = Depends(get_db)
+) -> UserProfileDetail:
+    """Update any subset of a profile's personal information or workspace."""
+    try:
+        user = update_user(db, user_id, request.model_dump(exclude_unset=True))
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return serialize_user(user)
+
+
+@app.get("/api/users/{user_id}", response_model=UserProfileDetail)
+def get_user_profile(user_id: str, db: Session = Depends(get_db)) -> UserProfileDetail:
+    """Fetch one profile by id (or email) with its complete workspace."""
+    try:
+        user = get_user(db, user_id)
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return serialize_user(user)
+
+
+@app.delete("/api/users/{user_id}")
+def delete_user_profile(
+    user_id: str, db: Session = Depends(get_db)
+) -> Dict[str, object]:
+    """Delete a profile and every user-specific record owned by it."""
+    try:
+        delete_user(db, user_id)
+    except UserServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {"deleted": True, "user_id": user_id}

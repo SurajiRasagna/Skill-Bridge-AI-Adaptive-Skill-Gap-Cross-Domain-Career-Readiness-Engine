@@ -19,6 +19,7 @@ import {
   Target,
   TrendingUp,
   Users,
+  UserPlus,
   Zap,
 } from 'lucide-react'
 
@@ -131,6 +132,7 @@ export default function HomePage({
   onLaunchStudio,
   onTryDemo,
   onNavigate,
+  onCreateProfile,
 }) {
   const readiness = analysis?.readiness_percent ?? 78.4
   const tier = analysis?.readiness_tier ?? 'Near-Ready'
@@ -217,16 +219,20 @@ export default function HomePage({
               moves you measurably closer to the role you want.
             </p>
 
-            <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
               <button type="button" onClick={onLaunchStudio} className="btn btn-primary btn-lg">
                 Launch Readiness Studio
                 <ArrowRight className="h-4 w-4" />
+              </button>
+              <button type="button" onClick={onCreateProfile} className="btn btn-secondary btn-lg">
+                <UserPlus className="h-4 w-4" />
+                Create New Profile
               </button>
               <button
                 type="button"
                 onClick={onTryDemo}
                 disabled={isBusy}
-                className="btn btn-secondary btn-lg"
+                className="btn btn-ghost btn-lg"
               >
                 {isBusy ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

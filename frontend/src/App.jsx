@@ -15,11 +15,21 @@ import {
 } from 'lucide-react'
 import { extractErrorMessage, skillBridgeApi } from './api/client'
 import { clearSession, continueAs, getSavedUsers, getSession } from './lib/auth'
-import { getUserByEmail, updateUserState } from './lib/userStore'
+import {
+  createUserProfile,
+  deleteUserProfile,
+  getActiveUser,
+  getUserByEmail,
+  hydrateUsers,
+  setActiveUser,
+  updateUserProfile,
+  updateUserState,
+} from './lib/userStore'
 import AuthPage from './components/AuthPage'
 import HomePage from './components/HomePage'
 import HeaderBar from './components/HeaderBar'
 import ProfileIngestPanel from './components/ProfileIngestPanel'
+import ProfileManager from './components/ProfileManager'
 import KpiStrip from './components/KpiStrip'
 import SkillMatrixRoadmap from './components/SkillMatrixRoadmap'
 import AdaptiveDiagnosticLab from './components/AdaptiveDiagnosticLab'
@@ -66,6 +76,7 @@ export default function App() {
   const [analysis, setAnalysis] = useState(null)
   const [activeView, setActiveView] = useState('home')
   const [activeTab, setActiveTab] = useState('roadmap')
+  const [profileIntent, setProfileIntent] = useState(null)
   const [diagSkillId, setDiagSkillId] = useState('')
   const [diagnosticHistory, setDiagnosticHistory] = useState([])
   const [readinessHistory, setReadinessHistory] = useState([])
@@ -81,7 +92,7 @@ export default function App() {
       {
         targetRole: res.target_role.role_id,
         personaId: res.persona_id ?? null,
-        profileLabel: res.profile_label,
+        profileLabel: session.name || res.profile_label,
         skills: res.extracted_skills,
         readiness: res.readiness_percent,
         ...extra,
@@ -108,6 +119,19 @@ export default function App() {
     )
   }
 
+  // Pull server-side profiles into the login list even before a session exists.
+  useEffect(() => {
+    let cancelled = false
+    hydrateUsers()
+      .then(() => {
+        if (!cancelled) setUsers(getSavedUsers())
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   useEffect(() => {
     if (!session?.email) return undefined
 
@@ -117,19 +141,45 @@ export default function App() {
     const bootstrap = async () => {
       setIsBusy(true)
       setErrorBanner('')
+      // Never carry another profile's dashboard state into this workspace.
+      setAnalysis(null)
+      setResumeOptimizer(null)
+      setDiagSkillId('')
+      setDiagnosticHistory([])
+      setReadinessHistory([])
+      setRawText('')
       try {
-        const [healthRes, personasRes, rolesRes] = await Promise.all([
+        const [hydrated, healthRes, personasRes, rolesRes] = await Promise.all([
+          hydrateUsers(),
           skillBridgeApi.getHealth(),
           skillBridgeApi.getPersonas(),
           skillBridgeApi.getRoles(),
         ])
         if (cancelled) return
 
+        setUsers(getSavedUsers())
         setHealth(healthRes)
         setPersonas(personasRes)
         setRoles(rolesRes)
 
-        const stored = getUserByEmail(email) || getSession()
+        const stored =
+          hydrated.find((entry) => entry.email === email) ||
+          getUserByEmail(email) ||
+          getSession()
+        if (stored) {
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ...stored,
+                  name: stored.name || prev.name,
+                  initials: stored.initials || prev.initials,
+                  email: stored.email || prev.email,
+                }
+              : prev,
+          )
+        }
+
         const storedTarget = stored?.targetRole || 'ai_ml_engineer'
         const storedHistory = stored?.diagnosticHistory || []
         setTargetRole(storedTarget)
@@ -159,20 +209,42 @@ export default function App() {
               target_role: storedTarget,
             })
           }
-        }
-
-        if (!result) {
-          const fallbackPersona = personasRes[0]
-          if (fallbackPersona) {
-            nextRawText = fallbackPersona.raw_text
+        } else if (stored && !stored.demo) {
+          // Seed a genuine baseline from this user's own profile — never a fake persona.
+          const seedParts = [
+            stored.currentSkills?.length ? `Skills: ${stored.currentSkills.join(', ')}` : '',
+            stored.transitionDetails ? `Career transition: ${stored.transitionDetails}` : '',
+            stored.education
+              ? `Education: ${stored.education}${stored.college ? `, ${stored.college}` : ''}`
+              : '',
+          ].filter(Boolean)
+          if (seedParts.join('\n').length >= 20) {
+            nextRawText = seedParts.join('\n')
             result = await skillBridgeApi.ingestProfile({
-              persona_id: fallbackPersona.id,
-              target_role: fallbackPersona.recommended_target_role,
+              raw_text: nextRawText,
+              target_role: storedTarget,
             })
           }
         }
 
-        if (cancelled || !result) return
+        // Demo profiles keep their persona preset as a showcase fallback.
+        if (!result && stored?.demo) {
+          const fallbackPersona =
+            personasRes.find((entry) => entry.id === stored.personaId) || personasRes[0]
+          if (fallbackPersona) {
+            nextRawText = fallbackPersona.raw_text
+            result = await skillBridgeApi.ingestProfile({
+              persona_id: fallbackPersona.id,
+              target_role: storedTarget || fallbackPersona.recommended_target_role,
+            })
+          }
+        }
+
+        if (cancelled) return
+        if (!result) {
+          setIsBusy(false)
+          return
+        }
 
         setAnalysis(result)
         setTargetRole(result.target_role.role_id)
@@ -187,7 +259,7 @@ export default function App() {
             targetRole: result.target_role.role_id,
             personaId: result.persona_id || stored?.personaId || null,
             activePersonaId: result.persona_id || stored?.personaId || null,
-            profileLabel: result.profile_label,
+            profileLabel: stored?.name || result.profile_label,
             skills: result.extracted_skills,
             readiness: result.readiness_percent,
             rawText: nextRawText,
@@ -207,8 +279,9 @@ export default function App() {
             prev
               ? {
                   ...prev,
-                  name: saved.name,
-                  initials: saved.initials,
+                  ...saved,
+                  name: saved.name || prev.name,
+                  initials: saved.initials || prev.initials,
                   targetRole: result.target_role.role_id,
                 }
               : prev,
@@ -248,6 +321,7 @@ export default function App() {
   }
 
   const handleAuthenticated = (nextSession) => {
+    clearDashboardState()
     setSession(nextSession)
     setShowAuth(false)
     setUsers(getSavedUsers())
@@ -273,15 +347,83 @@ export default function App() {
     setShowAuth(false)
   }
 
+  const clearDashboardState = () => {
+    setAnalysis(null)
+    setResumeOptimizer(null)
+    setDiagSkillId('')
+    setDiagnosticHistory([])
+    setReadinessHistory([])
+    setRawText('')
+    setActiveTab('roadmap')
+  }
+
   const handleSwitchUser = (email) => {
     const nextUser = continueAs(email)
     if (!nextUser) return
+    clearDashboardState()
     setSession(nextUser)
     setShowAuth(false)
     setUsers(getSavedUsers())
     setActiveView('home')
     setErrorBanner('')
     scrollToTop()
+  }
+
+  const handleManageProfiles = () => {
+    setProfileIntent(null)
+    setActiveView('profiles')
+    scrollToTop()
+  }
+
+  const handleCreateProfileClick = () => {
+    setErrorBanner('')
+    setProfileIntent('create')
+    setActiveView('profiles')
+    scrollToTop()
+  }
+
+  const handleCreateProfile = async (payload) => {
+    setErrorBanner('')
+    const created = await createUserProfile(payload)
+    setUsers(getSavedUsers())
+    clearDashboardState()
+    setSession(created)
+    setShowAuth(false)
+    setActiveView('studio')
+    setActiveTab('roadmap')
+    scrollToTop()
+    return created
+  }
+
+  const handleUpdateProfile = async (user, patch) => {
+    setErrorBanner('')
+    const updated = await updateUserProfile(user, patch)
+    setUsers(getSavedUsers())
+    const isActive =
+      session?.email === user?.email || session?.email === updated?.email
+    if (isActive) {
+      setActiveUser(updated.email)
+      const emailChanged = updated.email !== session?.email
+      setSession((prev) => (prev ? { ...prev, ...updated, email: updated.email } : prev))
+      if (!emailChanged && patch.targetRole && patch.targetRole !== targetRole) {
+        setTargetRole(patch.targetRole)
+        if (analysis) await handleRoleSwitch(patch.targetRole)
+      }
+    }
+    return updated
+  }
+
+  const handleDeleteProfile = async (user) => {
+    setErrorBanner('')
+    await deleteUserProfile(user)
+    const remaining = getSavedUsers()
+    setUsers(remaining)
+    if (session?.email === user?.email) {
+      const nextUser = remaining.find((entry) => entry.email !== user.email)
+      if (nextUser) handleSwitchUser(nextUser.email)
+      else handleLogout()
+    }
+    return true
   }
 
   const handleSelectPersona = async (persona) => {
@@ -368,15 +510,46 @@ export default function App() {
     setActiveTab('diagnostic')
   }
 
-  /** Persist the latest resume-image analysis + accepted rewrites under the active user. */
+  /** Persist the latest resume screening + accepted rewrites under the active user. */
   const handlePersistResume = (payload) => {
     setResumeOptimizer(payload)
     if (!session?.email) return
-    updateUserState(session.email, { resumeOptimizer: payload })
+    updateUserState(session.email, {
+      resumeOptimizer: payload,
+      lastResume: payload
+        ? {
+            id: payload.resumeId || null,
+            filename: payload.fileName || '',
+            targetRole: payload.targetRole || targetRole,
+            uploadedAt: payload.updatedAt || new Date().toISOString(),
+          }
+        : null,
+    })
     setUsers(getSavedUsers())
   }
 
-  const handleEvaluationApplied = (evalRes) => {    const nextHistory = [
+  const handleRemoveResume = async () => {
+    if (!session?.email) return
+    try {
+      if (session.id && !String(session.id).startsWith('local-')) {
+        await skillBridgeApi.deleteAllUserResumes(session.id)
+      }
+    } catch (err) {
+      setErrorBanner(extractErrorMessage(err))
+    }
+    setResumeOptimizer(null)
+    const saved = updateUserState(session.email, {
+      resumeOptimizer: null,
+      lastResume: null,
+    })
+    if (saved) {
+      setSession((prev) => (prev ? { ...prev, resumeOptimizer: null, lastResume: null } : prev))
+    }
+    setUsers(getSavedUsers())
+  }
+
+  const handleEvaluationApplied = (evalRes) => {
+    const nextHistory = [
       {
         question_id: evalRes.question_id,
         skill_id: evalRes.skill_id,
@@ -402,7 +575,7 @@ export default function App() {
       const payload =
         preloaded ||
         (await skillBridgeApi.exportPlan({
-          profile_label: analysis.profile_label,
+          profile_label: session?.name || analysis.profile_label,
           target_role: analysis.target_role.role_id,
           skills: analysis.extracted_skills,
           diagnostic_history: diagnosticHistory,
@@ -440,6 +613,16 @@ export default function App() {
   }
 
   const handleTryDemo = () => {
+    // Custom profiles never inherit demo evidence: switch to a preserved demo account instead.
+    if (!session?.demo) {
+      const demoUser = users.find((entry) => entry.demo)
+      if (demoUser) {
+        handleSwitchUser(demoUser.email)
+        setActiveView('studio')
+        setActiveTab('roadmap')
+        return
+      }
+    }
     if (!personas.length) {
       handleLaunchStudio()
       return
@@ -478,6 +661,8 @@ export default function App() {
         users={users}
         onSwitchUser={handleSwitchUser}
         onAddUser={handleAddUser}
+        onManageProfiles={handleManageProfiles}
+        onCreateProfile={handleCreateProfileClick}
         onLogout={handleLogout}
         activeView={activeView}
         onViewChange={handleViewChange}
@@ -496,7 +681,20 @@ export default function App() {
           </div>
         )}
 
-        {activeView === 'home' ? (
+        {activeView === 'profiles' ? (
+          <ProfileManager
+            users={users}
+            session={session}
+            roles={roles}
+            onCreateProfile={handleCreateProfile}
+            onUpdateProfile={handleUpdateProfile}
+            onDeleteProfile={handleDeleteProfile}
+            onSwitchUser={handleSwitchUser}
+            onOpenStudio={handleLaunchStudio}
+            initialMode={profileIntent || 'list'}
+            onInitialModeConsumed={() => setProfileIntent(null)}
+          />
+        ) : activeView === 'home' ? (
           <HomePage
             analysis={analysis}
             health={health}
@@ -508,6 +706,7 @@ export default function App() {
             onLaunchStudio={handleLaunchStudio}
             onTryDemo={handleTryDemo}
             onNavigate={handleNavigate}
+            onCreateProfile={handleCreateProfileClick}
           />
         ) : (
           <div className="space-y-6">
@@ -563,6 +762,10 @@ export default function App() {
               skillCount={health?.skills_count}
               roleCount={health?.roles_count}
               isBusy={isBusy}
+              session={session}
+              roles={roles}
+              onCreateProfile={handleCreateProfileClick}
+              onManageProfiles={handleManageProfiles}
             />
 
             <KpiStrip analysis={analysis} onJumpToDiagnostic={handleJumpToDiagnostic} />
@@ -605,18 +808,44 @@ export default function App() {
                   )}
                 </div>
                 <h3 className="mt-4 text-lg font-semibold text-white">
-                  {isBusy ? 'Building your readiness profile…' : 'Your workspace is ready'}
+                  {isBusy
+                    ? 'Building your readiness profile…'
+                    : session?.demo
+                      ? 'Your demo workspace is ready'
+                      : 'Add your evidence to begin'}
                 </h3>
                 <p className="mt-1 max-w-md text-sm text-slate-400">
-                  Select a demo persona or paste resume/project evidence above, then run extraction to
-                  generate your ROI roadmap.
+                  {session?.demo
+                    ? 'Select a demo persona or paste resume/project evidence above, then run extraction to generate your ROI roadmap.'
+                    : 'Upload your resume or paste project evidence above. Your skills, diagnostics, roadmap, and exports stay private to this profile.'}
                 </p>
                 {!isBusy && (
-                  <button type="button" onClick={handleTryDemo} className="btn btn-primary mt-5">
-                    <LayoutDashboard className="h-4 w-4" />
-                    Load a demo persona
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('resume')}
+                      className="btn btn-primary"
+                    >
+                      <ScanLine className="h-4 w-4" />
+                      Upload My Resume
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                    {session?.demo ? (
+                      <button type="button" onClick={handleTryDemo} className="btn btn-ghost">
+                        <LayoutDashboard className="h-4 w-4" />
+                        Load a demo persona
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleManageProfiles}
+                        className="btn btn-ghost"
+                      >
+                        <LayoutDashboard className="h-4 w-4" />
+                        Manage Profiles
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             ) : (
@@ -633,6 +862,12 @@ export default function App() {
                     saved={resumeOptimizer}
                     onPersist={handlePersistResume}
                     onSendToDiagnostic={handleJumpToDiagnostic}
+                    userId={
+                      session.id && !String(session.id).startsWith('local-')
+                        ? session.id
+                        : null
+                    }
+                    onRemoveResume={handleRemoveResume}
                   />
                 )}
 

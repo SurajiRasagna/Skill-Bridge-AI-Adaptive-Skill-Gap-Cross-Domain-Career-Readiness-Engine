@@ -6,9 +6,12 @@ import {
   ChevronUp,
   FileText,
   Loader2,
+  Plus,
   Quote,
   Sparkles,
   UserCheck,
+  UserCog,
+  Users,
   Wand2,
 } from 'lucide-react'
 
@@ -25,11 +28,18 @@ export default function ProfileIngestPanel({
   skillCount,
   roleCount,
   isBusy,
+  session,
+  roles = [],
+  onCreateProfile,
+  onManageProfiles,
 }) {
   const [showAllSkills, setShowAllSkills] = useState(false)
   const [expandedEvidenceId, setExpandedEvidenceId] = useState(null)
 
   const visibleSkills = showAllSkills ? extractedSkills : extractedSkills.slice(0, 6)
+  const targetRoleTitle =
+    roles.find((role) => role.role_id === session?.targetRole)?.short_title ||
+    (session?.targetRole || '').replaceAll('_', ' ')
 
   return (
     <section className="glass-card overflow-hidden">
@@ -44,7 +54,8 @@ export default function ProfileIngestPanel({
               Profile &amp; Evidence Ingestion
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Load a 1-click demo persona or paste resume/project notes for real-time evidence extraction.
+              Load a demo persona, create your own profile, or paste resume/project notes for
+              real-time evidence extraction.
             </p>
           </div>
         </div>
@@ -56,12 +67,45 @@ export default function ProfileIngestPanel({
         )}
       </div>
 
+      {/* Active profile strip */}
+      <div className="flex flex-col gap-3 border-b border-slate-700/40 bg-slate-950/30 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-gradient text-[11px] font-bold text-white shadow-glow-indigo">
+            {session?.initials || 'SB'}
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-xs font-semibold text-white">
+              Active profile: {session?.name || '—'}
+              {session?.demo && (
+                <span className="pill pill-cyan ml-1.5 px-1.5 py-0 text-[9px]">Demo</span>
+              )}
+            </p>
+            <p className="truncate text-[10px] text-slate-400">
+              {session?.currentRole || 'Profile'} → {targetRoleTitle || 'Select a target role'}
+              {session?.yearsExperience ? ` · ${session.yearsExperience} yrs` : ''}
+              {session?.careerDomain ? ` · ${session.careerDomain}` : ''}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={onCreateProfile} className="btn btn-primary btn-sm">
+            <Plus className="h-3.5 w-3.5" />
+            Create New Profile
+          </button>
+          <button type="button" onClick={onManageProfiles} className="btn btn-ghost btn-sm">
+            <UserCog className="h-3.5 w-3.5 text-indigo-300" />
+            Manage Profiles
+          </button>
+        </div>
+      </div>
+
       <div className="space-y-5 p-5">
         {/* Demo personas */}
         <div>
           <div className="mb-2.5 flex items-center justify-between">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
-              1-click demo personas
+            <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
+              <Users className="h-3 w-3 text-indigo-400" />
+              1-click demo personas (preserved)
             </span>
             <span className="text-[10px] text-slate-500">{personas.length} profiles</span>
           </div>

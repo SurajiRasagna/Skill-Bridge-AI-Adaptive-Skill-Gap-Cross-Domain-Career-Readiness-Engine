@@ -154,6 +154,8 @@ export default function ResumeOptimizerPanel({
   saved,
   onPersist,
   onSendToDiagnostic,
+  userId,
+  onRemoveResume,
 }) {
   const savedResult = saved?.result || null
   const [inputTab, setInputTab] = useState(saved?.inputMode === 'live_text' ? 'live' : 'file')
@@ -252,6 +254,7 @@ export default function ResumeOptimizerPanel({
       acceptedChangeIds: [...nextAccepted],
       editedText: nextText ?? nextResult.extracted_text,
       fileName: nextFile ?? fileName,
+      resumeId: nextResult.resume_id || null,
       liveText,
       jobDescription,
       inputMode: nextResult.input_mode,
@@ -328,6 +331,7 @@ export default function ResumeOptimizerPanel({
       const formData = new FormData()
       if (source === 'file' && file) formData.append('file', file, file.name)
       formData.append('target_role', role)
+      if (userId) formData.append('user_id', userId)
       if (domain !== 'auto') formData.append('current_domain', domain)
       if (trimmedLive) formData.append('live_resume_text', trimmedLive)
       if (jobDescription.trim()) formData.append('target_job_description', jobDescription.trim())
@@ -359,6 +363,7 @@ export default function ResumeOptimizerPanel({
     try {
       const formData = new FormData()
       formData.append('target_role', role)
+      if (userId) formData.append('user_id', userId)
       if (domain !== 'auto') formData.append('current_domain', domain)
       formData.append('extracted_text_override', overrideText)
       formData.append('live_resume_text', overrideText)
@@ -583,9 +588,21 @@ export default function ResumeOptimizerPanel({
                         PDF · JPG/JPEG · PNG · WEBP · BMP · WPS Office · up to {MAX_FILE_MB} MB
                       </p>
                       {saved?.fileName && (
-                        <p className="mt-2 text-[11px] text-emerald-200/90">
-                          Restored last screening for {saved.fileName}
-                        </p>
+                        <div className="mt-2 flex flex-col items-center gap-1">
+                          <p className="text-[11px] text-emerald-200/90">
+                            Restored last screening for {saved.fileName}
+                          </p>
+                          {onRemoveResume && (
+                            <button
+                              type="button"
+                              onClick={onRemoveResume}
+                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-300 transition hover:text-rose-200"
+                            >
+                              <X className="h-3 w-3" />
+                              Remove saved resume
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}

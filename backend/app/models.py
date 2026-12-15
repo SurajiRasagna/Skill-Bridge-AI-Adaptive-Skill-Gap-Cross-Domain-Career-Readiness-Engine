@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 RoleId = Literal[
@@ -257,25 +257,152 @@ class ExportPlanResponse(BaseModel):
 
 
 class UserProfileSyncRequest(BaseModel):
-    """Best-effort mirror of a browser user profile into the backend JSON store."""
+    """Best-effort mirror of a browser user profile into the backend store."""
 
     email: str = Field(min_length=3, max_length=320)
     profile: Dict[str, object] = Field(default_factory=dict)
 
 
+class UserProfileCreate(BaseModel):
+    """Create New Profile form payload."""
+
+    full_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=3, max_length=320)
+    phone: Optional[str] = Field(default=None, max_length=40)
+    education: Optional[str] = Field(default=None, max_length=160)
+    college: Optional[str] = Field(default=None, max_length=160)
+    current_role: str = Field(min_length=1, max_length=120)
+    target_role: RoleId = "ai_ml_engineer"
+    years_experience: float = Field(default=0.0, ge=0.0, le=60.0)
+    current_skills: List[str] = Field(default_factory=list, max_length=60)
+    career_domain: Optional[str] = Field(default=None, max_length=120)
+    transition_details: Optional[str] = Field(default=None, max_length=4000)
+    initials: Optional[str] = Field(default=None, max_length=4)
+    is_demo: bool = False
+    workspace: Dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, value: str) -> str:
+        cleaned = (value or "").strip().lower()
+        if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
+            raise ValueError("Enter a valid email address such as you@gmail.com.")
+        return cleaned
+
+    @field_validator("current_skills")
+    @classmethod
+    def _clean_skills(cls, value: List[str]) -> List[str]:
+        return [str(item).strip() for item in value if str(item).strip()][:60]
+
+
+class UserProfileUpdate(BaseModel):
+    """Partial profile update; only supplied fields are changed."""
+
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    email: Optional[str] = Field(default=None, min_length=3, max_length=320)
+    phone: Optional[str] = Field(default=None, max_length=40)
+    education: Optional[str] = Field(default=None, max_length=160)
+    college: Optional[str] = Field(default=None, max_length=160)
+    current_role: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    target_role: Optional[RoleId] = None
+    years_experience: Optional[float] = Field(default=None, ge=0.0, le=60.0)
+    current_skills: Optional[List[str]] = Field(default=None, max_length=60)
+    career_domain: Optional[str] = Field(default=None, max_length=120)
+    transition_details: Optional[str] = Field(default=None, max_length=4000)
+    initials: Optional[str] = Field(default=None, max_length=4)
+    workspace: Optional[Dict[str, object]] = None
+
+
+class UserProfileDetail(BaseModel):
+    """Full profile record, including the isolated per-user workspace."""
+
+    id: str
+    full_name: str
+    name: str = ""
+    email: str
+    phone: Optional[str] = None
+    education: Optional[str] = None
+    college: Optional[str] = None
+    current_role: str
+    target_role: str
+    years_experience: float = 0.0
+    current_skills: List[str] = Field(default_factory=list)
+    career_domain: Optional[str] = None
+    transition_details: Optional[str] = None
+    initials: str = "SB"
+    is_demo: bool = False
+    workspace: Dict[str, object] = Field(default_factory=dict)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class UserWorkspaceUpdate(BaseModel):
+    """Merge a workspace snapshot (skills, diagnostics, readiness, resume)."""
+
+    workspace: Dict[str, object] = Field(default_factory=dict)
+
+
+class UserProfileSwitchResponse(BaseModel):
+    """Result of switching the active profile."""
+
+    active_user_id: str
+    user: UserProfileDetail
+
+
+class ResumeDocumentSummary(BaseModel):
+    """Lightweight resume record returned by the per-user resume endpoints."""
+
+    id: str
+    user_id: str
+    filename: Optional[str] = None
+    mime_type: Optional[str] = None
+    size_bytes: int = 0
+    target_role: Optional[str] = None
+    is_active: bool = True
+    uploaded_at: str = ""
+    extraction_mode: Optional[str] = None
+    role_match_score: Optional[float] = None
+    ats_keyword_score: Optional[float] = None
+
+
+class ResumeDocumentListResponse(BaseModel):
+    """All resume artifacts owned by one user."""
+
+    user_id: str
+    resumes: List[ResumeDocumentSummary] = Field(default_factory=list)
+
+
 class UserProfileRecord(BaseModel):
-    """Stored multi-user profile envelope."""
+    """Stored multi-user profile envelope (legacy shape plus rich fields)."""
 
     email: str
     profile: Dict[str, object]
     updated_at: str
+    id: Optional[str] = None
+    name: Optional[str] = None
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    education: Optional[str] = None
+    college: Optional[str] = None
+    current_role: Optional[str] = None
+    target_role: Optional[str] = None
+    years_experience: Optional[float] = None
+    current_skills: List[str] = Field(default_factory=list)
+    career_domain: Optional[str] = None
+    transition_details: Optional[str] = None
+    initials: Optional[str] = None
+    is_demo: bool = False
+    workspace: Dict[str, object] = Field(default_factory=dict)
+    created_at: Optional[str] = None
 
 
 class UserProfileListResponse(BaseModel):
-    """All mirrored user profiles plus the persistence mode."""
+    """All stored user profiles plus the persistence mode and active id."""
 
     storage: str
     users: List[UserProfileRecord]
+    active_user_id: Optional[str] = None
+    count: int = 0
 
 
 class ResumeWordChange(BaseModel):
@@ -401,3 +528,4 @@ class ResumeOptimizerResponse(BaseModel):
     screening_summary: str = ""
     engine_mode: str
     generated_at: str
+    resume_id: Optional[str] = None
