@@ -356,3 +356,43 @@ def test_resume_screen_rejects_unsupported_and_missing_input() -> None:
         data={"target_role": "ai_ml_engineer"},
     )
     assert missing.status_code == 400
+
+
+def test_ingest_accepts_persona_aliases_and_canonicalizes_id() -> None:
+    # Exact id, spaced/case variant, full name, and unique short alias all resolve.
+    for reference, expected_id in [
+        ("maya_ml_pivot", "maya_ml_pivot"),
+        ("  Maya ML Pivot  ", "maya_ml_pivot"),
+        ("Maya Lin", "maya_ml_pivot"),
+        ("maya", "maya_ml_pivot"),
+        ("devon", "devon_frontend_fs"),
+        ("civil", "aisha_civil_bim"),
+    ]:
+        response = client.post(
+            "/api/profile/ingest",
+            json={"persona_id": reference, "target_role": "ai_ml_engineer"},
+        )
+        assert response.status_code == 200, (reference, response.text)
+        assert response.json()["persona_id"] == expected_id, reference
+
+    # Unknown persona with custom text still analyzes instead of failing.
+    custom = client.post(
+        "/api/profile/ingest",
+        json={
+            "persona_id": "person_1",
+            "target_role": "data_analyst",
+            "raw_text": "Operations analyst building SQL dashboards, Python reporting, and A/B test readouts.",
+        },
+    )
+    assert custom.status_code == 200
+    assert custom.json()["persona_id"] is None
+
+    # Unknown persona without text returns a 404 that lists the valid ids.
+    unknown = client.post(
+        "/api/profile/ingest",
+        json={"persona_id": "person_1", "target_role": "ai_ml_engineer"},
+    )
+    assert unknown.status_code == 404
+    detail = unknown.json()["detail"]
+    assert "maya_ml_pivot" in detail and "raw_text" in detail
+

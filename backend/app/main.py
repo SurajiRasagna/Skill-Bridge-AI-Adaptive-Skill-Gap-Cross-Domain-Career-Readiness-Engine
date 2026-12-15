@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
@@ -113,6 +114,49 @@ def health_check() -> Dict[str, object]:
     }
 
 
+def _persona_key(value: str) -> str:
+    """Collapse a free-form persona reference into a comparable key."""
+    return re.sub(r"[^a-z0-9]+", "_", (value or "").strip().lower()).strip("_")
+
+
+def resolve_persona(persona_ref: str) -> PersonaPreset | None:
+    """Resolve an exact id, a case/spacing variant, a full name, or a unique short alias.
+
+    Accepts "maya_ml_pivot", "Maya ML Pivot", "maya", or "Maya Lin" so demo links and
+    hand-written API calls do not fail on a cosmetic mismatch.
+    """
+    key = _persona_key(persona_ref)
+    if not key:
+        return None
+
+    by_id = {persona.id: persona for persona in DEMO_PERSONAS}
+    if key in by_id:
+        return by_id[key]
+
+    for persona in DEMO_PERSONAS:
+        if _persona_key(persona.name) == key:
+            return persona
+
+    # Unique first-token ("maya"), prefix ("devon_front"), or embedded token ("civil") match.
+    candidates = {
+        persona.id: persona
+        for persona in DEMO_PERSONAS
+        if persona.id.startswith(f"{key}_") or key in persona.id.split("_")
+    }
+    return next(iter(candidates.values())) if len(candidates) == 1 else None
+
+
+def _persona_not_found(persona_ref: str) -> HTTPException:
+    valid_ids = ", ".join(persona.id for persona in DEMO_PERSONAS)
+    return HTTPException(
+        status_code=404,
+        detail=(
+            f"Persona '{persona_ref}' not found. Use one of: {valid_ids}. "
+            "Alternatively pass raw_text to analyze a custom profile."
+        ),
+    )
+
+
 @app.get("/api/personas", response_model=List[PersonaPreset])
 def list_personas() -> List[PersonaPreset]:
     """Return 1-click demo personas."""
@@ -144,14 +188,19 @@ def ingest_profile(request: ProfileIngestRequest) -> ProfileAnalysisResponse:
     """Ingest a demo persona or custom resume/project text and compute full ROI analysis."""
     text = (request.raw_text or "").strip()
     profile_label = "Custom Candidate Profile"
+    persona_id: str | None = None
 
     if request.persona_id:
-        persona = next((p for p in DEMO_PERSONAS if p.id == request.persona_id), None)
+        persona = resolve_persona(request.persona_id)
         if persona is None:
-            raise HTTPException(status_code=404, detail=f"Persona '{request.persona_id}' not found.")
-        if not text:
-            text = persona.raw_text
-        profile_label = f"{persona.name} ({persona.current_role})"
+            # A custom profile still works; only fail when there is no text to analyze.
+            if not text:
+                raise _persona_not_found(request.persona_id)
+        else:
+            persona_id = persona.id
+            if not text:
+                text = persona.raw_text
+            profile_label = f"{persona.name} ({persona.current_role})"
 
     if len(text) < 20:
         raise HTTPException(
@@ -166,7 +215,7 @@ def ingest_profile(request: ProfileIngestRequest) -> ProfileAnalysisResponse:
         skills=extracted_skills,
         target_role=request.target_role,
         profile_label=profile_label,
-        persona_id=request.persona_id,
+        persona_id=persona_id,
         engine_mode=engine_mode,
         extraction_notes=notes,
     )
