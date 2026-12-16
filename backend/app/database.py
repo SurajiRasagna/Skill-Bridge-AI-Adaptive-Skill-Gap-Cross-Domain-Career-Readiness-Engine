@@ -33,6 +33,18 @@ def _normalize_database_url(raw: str | None) -> str:
 
 DATABASE_URL = _normalize_database_url(os.getenv("SKILLBRIDGE_DB_URL")) or f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
 
+
+def safe_database_label(url: str) -> str:
+    """Return a credential-free database locator safe for API responses."""
+    try:
+        from sqlalchemy.engine import make_url
+
+        return make_url(url).render_as_string(hide_password=True)
+    except Exception:
+        # Never risk leaking credentials if a URL cannot be parsed.
+        return "configured" if not (url or "").startswith("sqlite") else "sqlite"
+
+
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine_kwargs = {"future": True, "pool_pre_ping": True}
 if not DATABASE_URL.startswith("sqlite"):

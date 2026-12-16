@@ -128,6 +128,8 @@ Because Vite embeds `VITE_API_URL` at build time, changing it requires a new Ver
 3. Copy the production Vercel domain.
 4. In Render, set `FRONTEND_ORIGIN` to that Vercel URL (e.g. `https://your-app.vercel.app`) and redeploy.
 
+The backend also trusts the current stable production alias `https://skill-bridge-ai-adaptive-skill-gap.vercel.app` as a built-in fallback, so CORS still works if `FRONTEND_ORIGIN` is unset. Add your own production domain(s) via `FRONTEND_ORIGIN` if you attach a custom domain. Localhost origins are never allowed when `ENVIRONMENT=production`.
+
 ### 4. Push the repository to GitHub
 
 Run these from the repository root after reviewing `git status`:

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session  # noqa: E402
 from app.config import MAX_RESUME_UPLOAD_MB  # noqa: E402
 from app.data.diagnostics_bank import DIAGNOSTIC_BANK  # noqa: E402
 from app.data.taxonomy import DEMO_PERSONAS, ROLE_MATRIX, SKILL_TAXONOMY  # noqa: E402
-from app.database import DATABASE_URL, get_db, init_db  # noqa: E402
+from app.database import DATABASE_URL, get_db, init_db, safe_database_label  # noqa: E402
 from app.models import (  # noqa: E402
     DiagnosticEvaluateRequest,
     DiagnosticEvaluateResponse,
@@ -86,12 +86,20 @@ def _split_origins(raw: str) -> List[str]:
     return [item.strip().rstrip("/") for item in (raw or "").split(",") if item.strip()]
 
 
+# Public production frontend origins that are always trusted. FRONTEND_ORIGIN
+# can add more origins (comma-separated) without accidentally breaking the
+# deployed Vercel app when the dashboard variable is unset.
+DEFAULT_PUBLIC_FRONTEND_ORIGINS = {
+    "https://skill-bridge-ai-adaptive-skill-gap.vercel.app",
+}
+
 environment = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
 is_production = environment in {"production", "prod"}
 configured_origins = _split_origins(os.getenv("FRONTEND_ORIGIN", ""))
 if is_production:
-    # Production uses only explicitly configured public frontend origins.
-    allowed_origins = sorted(set(configured_origins))
+    # Production allows explicitly configured public origins plus the current
+    # stable Vercel production alias. Localhost remains blocked in production.
+    allowed_origins = sorted(set(configured_origins) | DEFAULT_PUBLIC_FRONTEND_ORIGINS)
     allow_origin_regex = None
 else:
     dev_origins = {
@@ -103,10 +111,10 @@ else:
     allowed_origins = sorted(set(configured_origins) | dev_origins)
     allow_origin_regex = r"http://(localhost|127\.0\.0\.1):\d+"
 
-if is_production and not allowed_origins:
+if is_production and not configured_origins:
     print(
         "WARNING: FRONTEND_ORIGIN is not configured in production; "
-        "browser CORS requests will be blocked until it is set.",
+        "using the built-in Vercel origin allowlist.",
         file=sys.stderr,
     )
 
@@ -390,7 +398,7 @@ def list_user_profiles(db: Session = Depends(get_db)) -> UserProfileListResponse
     """List every stored profile with its isolated workspace."""
     users = list_users(db)
     return UserProfileListResponse(
-        storage=DATABASE_URL,
+        storage=safe_database_label(DATABASE_URL),
         users=[_to_legacy_record(user) for user in users],
         active_user_id=get_active_user_id(db),
         count=len(users),
