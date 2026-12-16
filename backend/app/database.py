@@ -19,11 +19,26 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "skillbridge.db"
 DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-DATABASE_URL = os.getenv("SKILLBRIDGE_DB_URL") or f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
+
+
+def _normalize_database_url(raw: str | None) -> str:
+    """Normalize provider-style Postgres URLs for SQLAlchemy 2.x + psycopg 3."""
+    url = (raw or "").strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+DATABASE_URL = _normalize_database_url(os.getenv("SKILLBRIDGE_DB_URL")) or f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+engine_kwargs = {"future": True, "pool_pre_ping": True}
+if not DATABASE_URL.startswith("sqlite"):
+    engine_kwargs["pool_recycle"] = 300
 
-engine = create_engine(DATABASE_URL, connect_args=connect_args, future=True)
+engine = create_engine(DATABASE_URL, connect_args=connect_args, **engine_kwargs)
 SessionLocal = sessionmaker(
     bind=engine,
     autoflush=False,

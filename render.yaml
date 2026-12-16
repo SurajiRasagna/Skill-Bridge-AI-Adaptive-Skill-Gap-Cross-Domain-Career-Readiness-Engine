@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: skillbridge-ai-backend
+    runtime: python
+    region: oregon
+    plan: free
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install -r requirements-render.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: ENVIRONMENT
+        value: production
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: SKILLBRIDGE_DB_URL
+        fromDatabase:
+          name: skillbridge-postgres
+          property: connectionString
+      - key: SKILLBRIDGE_MIGRATE_JSON
+        value: "false"
+      - key: ENABLE_SENTENCE_TRANSFORMERS
+        value: "false"
+      - key: SENTENCE_TRANSFORMER_MODEL
+        value: all-MiniLM-L6-v2
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+
+databases:
+  - name: skillbridge-postgres
+    region: oregon
+    plan: free
+    databaseName: skillbridge
+    user: skillbridge

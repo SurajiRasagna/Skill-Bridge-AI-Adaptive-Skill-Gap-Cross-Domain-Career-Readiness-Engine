@@ -9,6 +9,8 @@
  * resume screening never leak between users.
  */
 
+import { API_BASE_URL } from './apiUrl.js'
+
 export const USERS_STORAGE_KEY = 'skillbridge.users.v1'
 export const ACTIVE_USER_KEY = 'skillbridge.activeUser.v1'
 export const LEGACY_SESSION_KEY = 'skillbridge.auth.session.v1'
@@ -79,8 +81,7 @@ export const DEMO_USERS = [
 ]
 
 function apiBase() {
-  const env = (typeof import.meta !== 'undefined' && import.meta.env) || {}
-  return (env.VITE_API_URL || '/api').replace(/\/$/, '')
+  return API_BASE_URL.replace(/\/$/, '')
 }
 
 function normalizeEmail(email) {
@@ -698,9 +699,15 @@ export async function updateUserProfile(userOrId, patch = {}) {
   }
   const data = await response.json()
   const mapped = data?.user ? fromApiUser(data.user) : fromApiUser(data)
+  const oldEmail = normalizeEmail(existing?.email || (typeof userOrId === 'string' ? userOrId : ''))
+  const targetEmail = normalizeEmail(mapped.email || oldEmail)
+  const lookupId = existing?.id || existing?.backendId || (typeof userOrId === 'string' ? userOrId : '')
   const users = getUsers()
   const index = users.findIndex(
-    (entry) => entry.email === (mapped.email || existing?.email || normalizeEmail(userOrId)),
+    (entry) =>
+      entry.email === targetEmail ||
+      (oldEmail && entry.email === oldEmail) ||
+      (lookupId && (entry.id === lookupId || entry.backendId === lookupId)),
   )
   const mergedLocal = makeUser({
     ...(existing || {}),
@@ -708,6 +715,7 @@ export async function updateUserProfile(userOrId, patch = {}) {
     id: mapped.id || existing?.id,
     backendId: mapped.id || existing?.backendId,
   })
+  mergedLocal.email = targetEmail
   // Never let an empty server workspace erase local analysis that is still mirroring.
   if (existing && !hasWorkspace(mapped) && hasWorkspace(existing)) {
     Object.assign(mergedLocal, {
@@ -724,9 +732,19 @@ export async function updateUserProfile(userOrId, patch = {}) {
     })
     mirrorUserProfile(mergedLocal)
   }
-  if (index >= 0) users[index] = mergedLocal
-  else users.push(mergedLocal)
-  writeUsers(users)
+  let nextUsers
+  if (index >= 0) {
+    nextUsers = users.map((entry, idx) => (idx === index ? mergedLocal : entry))
+  } else {
+    nextUsers = [...users, mergedLocal]
+  }
+  // Collapse any stale duplicates left behind by an email change.
+  nextUsers = nextUsers.filter(
+    (entry, idx) =>
+      (index >= 0 && idx === index) ||
+      (entry.email !== targetEmail && (!oldEmail || entry.email !== oldEmail)),
+  )
+  writeUsers(nextUsers)
   return mergedLocal
 }
 

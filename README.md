@@ -72,3 +72,85 @@ curl -X POST http://127.0.0.1:8000/api/resume/screen \
 
 With `GEMINI_API_KEY` configured, Gemini Vision/document reading augments extraction. Without a key, the endpoint still returns HTTP 200 using `pypdf`, OOXML/binary text recovery, local OCR (when available), and a deterministic offline sample so the full screening dashboard always renders.
 
+## Production Deployment (Render + Vercel)
+
+The repository is prepared for a split deployment where **Vercel serves the React/Vite frontend** and **Render hosts the FastAPI backend + Postgres database**. Users only visit the single public Vercel URL; all API calls go directly from the browser to the Render backend using `VITE_API_URL`.
+
+### 1. Backend on Render
+
+Use the root `render.yaml` Blueprint (or configure the service manually):
+
+- Runtime: Python
+- Root Directory: `backend`
+- Build Command: `pip install --upgrade pip && pip install -r requirements-render.txt`
+- Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`
+- Health Check Path: `/api/health`
+- Database: Render Postgres, injected into `SKILLBRIDGE_DB_URL` by the Blueprint
+
+Required Render environment variables:
+
+| Variable | Value |
+| --- | --- |
+| `PYTHON_VERSION` | `3.12.8` |
+| `ENVIRONMENT` | `production` |
+| `FRONTEND_ORIGIN` | Your public Vercel URL, e.g. `https://your-app.vercel.app` (comma-separated if multiple) |
+| `SKILLBRIDGE_DB_URL` | Auto-injected from `skillbridge-postgres` by `render.yaml` |
+| `SKILLBRIDGE_MIGRATE_JSON` | `false` |
+| `ENABLE_SENTENCE_TRANSFORMERS` | `false` |
+| `GEMINI_API_KEY` | Optional, set in Render Dashboard only |
+| `OPENAI_API_KEY` | Optional, set in Render Dashboard only |
+
+- Render API health: `https://<your-render-service>.onrender.com/api/health`
+- Render Swagger docs: `https://<your-render-service>.onrender.com/docs`
+
+### 2. Frontend on Vercel
+
+Import the same GitHub repository into Vercel. The root `vercel.json` handles the monorepo paths:
+
+- Framework Preset: Vite
+- Root Directory: repository root (leave default; `vercel.json` builds `frontend/`)
+- Install Command: `cd frontend && npm ci`
+- Build Command: `cd frontend && npm run build`
+- Output Directory: `frontend/dist`
+
+Add this Vercel environment variable for **Production** (and Preview if desired), then redeploy:
+
+| Variable | Value |
+| --- | --- |
+| `VITE_API_URL` | `https://<your-render-service>.onrender.com/api` |
+
+Because Vite embeds `VITE_API_URL` at build time, changing it requires a new Vercel deployment. `vercel.json` rewrites all frontend routes to `/index.html`, so refreshing any page does not produce a 404.
+
+### 3. Wire CORS between Render and Vercel
+
+1. Deploy Render and copy its public URL.
+2. Deploy Vercel with `VITE_API_URL` set to the Render URL.
+3. Copy the production Vercel domain.
+4. In Render, set `FRONTEND_ORIGIN` to that Vercel URL (e.g. `https://your-app.vercel.app`) and redeploy.
+
+### 4. Push the repository to GitHub
+
+Run these from the repository root after reviewing `git status`:
+
+```bash
+git add .
+git commit -m "Prepare Render and Vercel production deployment"
+git push origin main
+```
+
+Never add `.env` files or real API keys. Only `.env.example` templates belong in Git.
+
+### 5. Post-deployment verification
+
+Replace the placeholder hostnames with the live URLs and verify:
+
+```bash
+curl https://<render-service>.onrender.com/api/health
+curl -I https://<vercel-app>.vercel.app/
+curl -I https://<vercel-app>.vercel.app/some/deep/route
+```
+
+Open the Vercel URL, check the browser Network tab, and confirm API requests go to `https://<render-service>.onrender.com/api/...` (not localhost and not the Vercel domain) with no CORS errors. Also confirm `https://<render-service>.onrender.com/docs` opens Swagger UI.
+
+Render's free web service spins down after 15 minutes without traffic, so the first request after inactivity may take about a minute to wake. Free Render Postgres is capped at 1 GB and expires 30 days after creation; upgrade to a paid database before then for durable production data.
+

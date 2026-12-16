@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from typing import Dict, List, Optional, Tuple
@@ -11,6 +12,7 @@ import httpx
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from app.config import get_gemini_api_key
 from app.data.diagnostics_bank import DIAGNOSTIC_BANK
 from app.data.taxonomy import SKILL_TAXONOMY
 from app.models import (
@@ -38,7 +40,8 @@ def select_diagnostic_question(
 ) -> DiagnosticQuestion:
     """Pick a calibrated diagnostic question matching current mastery, avoiding repeats."""
     if skill_id not in DIAGNOSTIC_BANK:
-        raise KeyError(f"Unknown skill_id '{skill_id}'")
+        valid_ids = ", ".join(sorted(DIAGNOSTIC_BANK))
+        raise KeyError(f"Unknown skill_id '{skill_id}'. Valid skill ids: {valid_ids}")
 
     candidates = DIAGNOSTIC_BANK[skill_id]
     excluded = set(exclude_question_ids or [])
@@ -68,10 +71,15 @@ def select_diagnostic_question(
 
 
 def _find_question(skill_id: str, question_id: str) -> Dict[str, object]:
+    if skill_id not in DIAGNOSTIC_BANK:
+        raise KeyError(f"Unknown skill_id '{skill_id}'. Valid skill ids: {', '.join(sorted(DIAGNOSTIC_BANK))}")
     for q in DIAGNOSTIC_BANK.get(skill_id, []):
         if q["question_id"] == question_id:
             return q
-    raise KeyError(f"Question '{question_id}' not found for skill '{skill_id}'")
+    valid_ids = ", ".join(str(q["question_id"]) for q in DIAGNOSTIC_BANK.get(skill_id, []))
+    raise KeyError(
+        f"Question '{question_id}' not found for skill '{skill_id}'. Valid question ids: {valid_ids}"
+    )
 
 
 def _optional_llm_grade(
@@ -80,8 +88,10 @@ def _optional_llm_grade(
     answer_text: str,
 ) -> Optional[Tuple[float, str]]:
     """Optionally score answer via Gemini/OpenAI if configured, returning None on failure."""
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    gemini_key = (get_gemini_api_key() or "").strip()
     openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if openai_key.lower() in {"changeme", "none"}:
+        openai_key = ""
     if not gemini_key and not openai_key:
         return None
 
@@ -105,7 +115,7 @@ def _optional_llm_grade(
                 )
                 resp.raise_for_status()
                 parsed = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
-                return float(parsed["score"]), str(parsed["feedback"])
+                return _parse_llm_grade(parsed)
             if openai_key:
                 resp = client.post(
                     "https://api.openai.com/v1/chat/completions",
@@ -119,10 +129,38 @@ def _optional_llm_grade(
                 )
                 resp.raise_for_status()
                 parsed = json.loads(resp.json()["choices"][0]["message"]["content"])
-                return float(parsed["score"]), str(parsed["feedback"])
+                return _parse_llm_grade(parsed)
     except Exception:
         return None
     return None
+
+
+def _parse_llm_grade(parsed: object) -> Optional[Tuple[float, str]]:
+    """Validate an LLM grading payload; reject non-finite scores instead of rewarding them."""
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        raw_score = float(parsed["score"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(raw_score):
+        return None
+    score = max(0.0, min(1.0, raw_score))
+    feedback = str(parsed.get("feedback") or "").strip()
+    return score, feedback or "LLM rubric grading completed."
+
+
+def _term_matches(term: str, lowered_text: str) -> bool:
+    """Token-boundary term match so short terms like 'ci' do not match inside unrelated words."""
+    cleaned = term.lower().strip()
+    if not cleaned:
+        return False
+    escaped = re.escape(cleaned)
+    if re.fullmatch(r"[a-z0-9]+", cleaned):
+        pattern = rf"(?<![a-z0-9_]){escaped}(?:s|es|ed|d|ing)?(?![a-z0-9_])"
+    else:
+        pattern = rf"(?<![a-z0-9_]){escaped}(?![a-z0-9_])"
+    return re.search(pattern, lowered_text) is not None
 
 
 def _score_answer_deterministically(
@@ -157,7 +195,7 @@ def _score_answer_deterministically(
         label = str(concept["label"])
         terms: List[str] = concept["terms"]  # type: ignore[assignment]
         weight = float(concept["weight"])
-        hits = sum(1 for t in terms if t.lower() in lowered)
+        hits = sum(1 for t in terms if _term_matches(str(t), lowered))
         if hits >= 2:
             concept_score += weight
             matched.append(label)

@@ -34,11 +34,11 @@ export default function AdaptiveDiagnosticLab({
     roleSkills.find((s) => s.gap > 0) ||
     roleSkills[0]
 
-  const fetchQuestion = async (skillObj, excludeList = []) => {
+  const fetchQuestion = async (skillObj, excludeList = [], { keepResult = false } = {}) => {
     if (!skillObj) return
     setLoadingQuestion(true)
     setError('')
-    setEvalResult(null)
+    if (!keepResult) setEvalResult(null)
     setAnswerText('')
     try {
       const q = await skillBridgeApi.getDiagnosticQuestion({
@@ -79,6 +79,18 @@ export default function AdaptiveDiagnosticLab({
       })
       setEvalResult(result)
       onEvaluationApplied(result)
+      const updatedSkill =
+        result.updated_analysis?.skill_gaps?.find(
+          (entry) => entry.skill_id === result.skill_id,
+        ) ||
+        result.updated_analysis?.extracted_skills?.find(
+          (entry) => entry.skill_id === result.skill_id,
+        ) || { ...activeSkill, current_score: result.new_score }
+      await fetchQuestion(
+        updatedSkill,
+        [...askedIds, question.question_id],
+        { keepResult: true },
+      )
     } catch (err) {
       setError(extractErrorMessage(err))
     } finally {

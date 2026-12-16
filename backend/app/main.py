@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import os
 import re
+import sys
+from pathlib import Path
 from typing import Dict, List
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session
 
-from app.config import MAX_RESUME_UPLOAD_MB
-from app.data.diagnostics_bank import DIAGNOSTIC_BANK
-from app.data.taxonomy import DEMO_PERSONAS, ROLE_MATRIX, SKILL_TAXONOMY
-from app.database import DATABASE_URL, get_db, init_db
-from app.models import (
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+from app.config import MAX_RESUME_UPLOAD_MB  # noqa: E402
+from app.data.diagnostics_bank import DIAGNOSTIC_BANK  # noqa: E402
+from app.data.taxonomy import DEMO_PERSONAS, ROLE_MATRIX, SKILL_TAXONOMY  # noqa: E402
+from app.database import DATABASE_URL, get_db, init_db  # noqa: E402
+from app.models import (  # noqa: E402
     DiagnosticEvaluateRequest,
     DiagnosticEvaluateResponse,
     DiagnosticQuestion,
@@ -41,12 +47,13 @@ from app.models import (
     UserProfileSyncRequest,
     UserWorkspaceUpdate,
 )
-from app.services.diagnostic_engine import evaluate_diagnostic_submission, select_diagnostic_question
-from app.services.export_service import generate_career_plan_export
-from app.services.nlp_engine import extract_skills_from_text
-from app.services.resume_optimizer import ResumeUploadError, screen_resume
-from app.services.roadmap_engine import build_full_analysis, compare_roles_for_skills
-from app.services.user_service import (
+
+from app.services.diagnostic_engine import evaluate_diagnostic_submission, select_diagnostic_question  # noqa: E402
+from app.services.export_service import generate_career_plan_export  # noqa: E402
+from app.services.nlp_engine import extract_skills_from_text  # noqa: E402
+from app.services.resume_optimizer import ResumeUploadError, screen_resume  # noqa: E402
+from app.services.roadmap_engine import build_full_analysis, compare_roles_for_skills  # noqa: E402
+from app.services.user_service import (  # noqa: E402
     UserServiceError,
     create_user,
     delete_all_resumes,
@@ -66,11 +73,6 @@ from app.services.user_service import (
     update_user,
 )
 
-from pathlib import Path
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / ".env")
-
 app = FastAPI(
     title="SkillBridge AI API",
     description="Real-Time Skill-Gap & Adaptive Career Readiness Engine",
@@ -80,21 +82,38 @@ app = FastAPI(
 # Create the SQLite schema and import any legacy JSON mirror on startup.
 init_db()
 
-frontend_origin = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
-allowed_origins = sorted(
-    {
-        frontend_origin,
+def _split_origins(raw: str) -> List[str]:
+    return [item.strip().rstrip("/") for item in (raw or "").split(",") if item.strip()]
+
+
+environment = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
+is_production = environment in {"production", "prod"}
+configured_origins = _split_origins(os.getenv("FRONTEND_ORIGIN", ""))
+if is_production:
+    # Production uses only explicitly configured public frontend origins.
+    allowed_origins = sorted(set(configured_origins))
+    allow_origin_regex = None
+else:
+    dev_origins = {
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:4173",
         "http://127.0.0.1:4173",
     }
-)
+    allowed_origins = sorted(set(configured_origins) | dev_origins)
+    allow_origin_regex = r"http://(localhost|127\.0\.0\.1):\d+"
+
+if is_production and not allowed_origins:
+    print(
+        "WARNING: FRONTEND_ORIGIN is not configured in production; "
+        "browser CORS requests will be blocked until it is set.",
+        file=sys.stderr,
+    )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+",
+    allow_origin_regex=allow_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -247,7 +266,8 @@ def get_diagnostic_question(request: DiagnosticQuestionRequest) -> DiagnosticQue
             exclude_question_ids=request.exclude_question_ids,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        detail = exc.args[0] if exc.args else str(exc)
+        raise HTTPException(status_code=404, detail=str(detail)) from exc
 
 
 @app.post("/api/diagnostics/evaluate", response_model=DiagnosticEvaluateResponse)
@@ -256,7 +276,8 @@ def evaluate_diagnostic(request: DiagnosticEvaluateRequest) -> DiagnosticEvaluat
     try:
         return evaluate_diagnostic_submission(request)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        detail = exc.args[0] if exc.args else str(exc)
+        raise HTTPException(status_code=404, detail=str(detail)) from exc
 
 
 @app.post("/api/pivot/compare", response_model=List[RoleReadinessSummary])
