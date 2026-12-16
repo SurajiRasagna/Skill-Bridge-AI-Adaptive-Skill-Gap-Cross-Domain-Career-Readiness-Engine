@@ -274,7 +274,7 @@ export default function ProfileManager({
               <span className="pill pill-slate">
                 Active: {session?.name || 'none'}
               </span>
-              <span className="pill pill-indigo">SQLite-backed</span>
+              <span className="pill pill-indigo">Database-backed</span>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -436,7 +436,7 @@ export default function ProfileManager({
                   {mode === 'create' ? 'Create New Profile' : 'Edit Profile'}
                 </h3>
                 <p className="mt-1 text-xs text-slate-400">
-                  Personal information is stored in SQLite and scoped to this user only.
+                  Personal information is stored in the SkillBridge database and scoped to this user only.
                 </p>
               </div>
               <button
