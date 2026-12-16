@@ -94,7 +94,7 @@ Required Render environment variables:
 | `PYTHON_VERSION` | `3.12.8` |
 | `ENVIRONMENT` | `production` |
 | `FRONTEND_ORIGIN` | Your public Vercel URL, e.g. `https://your-app.vercel.app` (comma-separated if multiple) |
-| `SKILLBRIDGE_DB_URL` | Auto-injected from `skillbridge-postgres` by `render.yaml` |
+| `SKILLBRIDGE_DB_URL` | Auto-injected from `skillbridge-ai-adaptive-db` by `render.yaml` |
 | `SKILLBRIDGE_MIGRATE_JSON` | `false` |
 | `ENABLE_SENTENCE_TRANSFORMERS` | `false` |
 | `GEMINI_API_KEY` | Optional, set in Render Dashboard only |
