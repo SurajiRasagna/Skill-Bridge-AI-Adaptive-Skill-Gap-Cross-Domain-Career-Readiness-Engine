@@ -108,7 +108,7 @@ else:
         "http://localhost:4173",
         "http://127.0.0.1:4173",
     }
-    allowed_origins = sorted(set(configured_origins) | dev_origins)
+    allowed_origins = sorted(set(configured_origins) | dev_origins | DEFAULT_PUBLIC_FRONTEND_ORIGINS)
     allow_origin_regex = r"http://(localhost|127\.0\.0\.1):\d+"
 
 if is_production and not configured_origins:
