@@ -93,7 +93,18 @@ DEFAULT_PUBLIC_FRONTEND_ORIGINS = {
     "https://skill-bridge-ai-adaptive-skill-gap.vercel.app",
 }
 
-environment = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
+raw_environment = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "").strip().lower()
+if raw_environment:
+    environment = raw_environment
+else:
+    # Render injects these variables into deployed services. Treat them as
+    # production by default so localhost origins stay blocked even when the
+    # ENVIRONMENT dashboard variable has not been configured yet.
+    on_render = any(
+        os.getenv(name)
+        for name in ("RENDER", "RENDER_SERVICE_ID", "RENDER_EXTERNAL_HOSTNAME", "RENDER_EXTERNAL_URL")
+    )
+    environment = "production" if on_render else "development"
 is_production = environment in {"production", "prod"}
 configured_origins = _split_origins(os.getenv("FRONTEND_ORIGIN", ""))
 if is_production:
